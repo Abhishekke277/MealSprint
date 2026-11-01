@@ -1,0 +1,3 @@
+-r requirements.txt
+pytest # testing framework
+httpx # HTTP client

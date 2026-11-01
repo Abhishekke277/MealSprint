@@ -4,10 +4,12 @@ env/
 ENV/
 
 # Python Cache
+.pytest_cache/
 __pycache__/
 *.py[cod]
 *$py.class
 *.sqlite3
+*.pyc
 
 # Environment Variables & Secrets
 .env

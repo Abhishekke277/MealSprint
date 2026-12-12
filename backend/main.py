@@ -191,31 +191,48 @@ def create_order(payload: OrderCreate, db: Session = Depends(get_db), user: User
     if not payload.items:
         raise HTTPException(status_code=400, detail="Cart is empty")
 
-    total = 0.0
-    order_items_objs = []
-    for item_in in payload.items:
-        food = db.query(FoodItem).filter(FoodItem.id == item_in.food_item_id).first()
-        if not food:
-            raise HTTPException(status_code=404, detail=f"Item {item_in.food_item_id} not found")
-        item_total = food.price * item_in.quantity
-        total += item_total
-        order_items_objs.append(
-            OrderItem(food_item_id=food.id, item_name=food.name, unit_price=food.price, quantity=item_in.quantity, total_price=item_total)
-        )
+    try:
+        # --- Build all order items first, before touching the database ---
+        # If any food_item_id is invalid, we raise immediately and nothing gets written.
+        total = 0.0
+        order_items_objs = []
+        for item_in in payload.items:
+            food = db.query(FoodItem).filter(FoodItem.id == item_in.food_item_id).first()
+            if not food:
+                raise HTTPException(status_code=404, detail=f"Item {item_in.food_item_id} not found")
+            item_total = food.price * item_in.quantity
+            total += item_total
+            order_items_objs.append(
+                OrderItem(food_item_id=food.id, item_name=food.name, unit_price=food.price, quantity=item_in.quantity, total_price=item_total)
+            )
 
-    order_code = f"#{uuid.uuid4().hex[:8].upper()}"
-    new_order = Order(
-        order_code=order_code,
-        user_id=user.id,
-        restaurant_id=payload.restaurant_id,
-        status="PENDING",
-        total_amount=round(total, 2),
-        delivery_address=payload.delivery_address,
-        items=order_items_objs
-    )
-    db.add(new_order)
-    db.commit()
-    db.refresh(new_order)
+        # --- Atomic write: Order + all OrderItems in one transaction ---
+        order_code = f"#{uuid.uuid4().hex[:8].upper()}"
+        new_order = Order(
+            order_code=order_code,
+            user_id=user.id,
+            restaurant_id=payload.restaurant_id,
+            status="PENDING",
+            total_amount=round(total, 2),
+            delivery_address=payload.delivery_address,
+            items=order_items_objs
+        )
+        db.add(new_order)
+        db.commit()           # all rows saved together — succeeds or rolls back as one unit
+        db.refresh(new_order)
+
+    except HTTPException:
+        # Re-raise validation errors (404, 400) without rolling back
+        # (nothing was written yet at this point anyway)
+        raise
+    except Exception:
+        # Any unexpected database error (connection drop, constraint violation, etc.)
+        # rolls back the entire transaction so no partial order is ever saved.
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Order could not be placed due to a server error. Please try again."
+        )
 
     return {
         "id": new_order.id,
